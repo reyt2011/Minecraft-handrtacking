@@ -2,11 +2,15 @@ package com.reyt.minecraftheadtracking
 
 import android.Manifest
 import android.content.pm.PackageManager
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.Matrix
 import android.graphics.Color
 import android.graphics.drawable.GradientDrawable
 import android.os.Bundle
 import android.view.Gravity
 import android.widget.Button
+import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.TextView
@@ -18,17 +22,16 @@ import androidx.camera.camera2.interop.Camera2Interop
 import androidx.camera.core.CameraSelector
 import androidx.camera.core.ImageAnalysis
 import androidx.camera.core.Preview
-import androidx.camera.core.UseCase
-import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.core.ImageProxy
+import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.core.content.ContextCompat
-import com.google.mediapipe.framework.image.BitmapImageBuilder
-import com.google.mediapipe.tasks.core.BaseOptions
-import com.google.mediapipe.tasks.vision.core.RunningMode
-import com.google.mediapipe.tasks.vision.handlandmarker.HandLandmarker
-import com.google.mediapipe.tasks.vision.handlandmarker.HandLandmarkerResult
+import java.io.BufferedOutputStream
+import java.io.DataOutputStream
+import java.net.InetSocketAddress
+import java.net.Socket
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicBoolean
 
 class MainActivity : AppCompatActivity() {
     private lateinit var stereo: StereoPreviewView
@@ -36,15 +39,23 @@ class MainActivity : AppCompatActivity() {
     private lateinit var cameraButton: Button
     private lateinit var cameraRotationButton: Button
     private lateinit var handRotationButton: Button
+    private lateinit var pcButton: Button
     private var provider: ProcessCameraProvider? = null
     private var selectedLogicalId: String? = null
     private var selectedPhysicalId: String? = null
     private var selectedLensFacing = CameraSelector.LENS_FACING_BACK
     private var cameraRotation = 0
     private var handRotation = 0
-    private var landmarker: HandLandmarker? = null
     private val analysisExecutor: ExecutorService = Executors.newSingleThreadExecutor()
-    private var lastHandCount = -1
+    private val networkExecutor: ExecutorService = Executors.newSingleThreadExecutor()
+    private val sending = AtomicBoolean(false)
+    @Volatile private var networkEnabled = false
+    @Volatile private var pcHost = ""
+    @Volatile private var pcPort = 5010
+    private var socket: Socket? = null
+    private var output: DataOutputStream? = null
+    private var sentFrames = 0
+    private var lastRateAt = System.currentTimeMillis()
 
     private val permission = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         if (granted) startCamera() else status.text = "Нужен доступ к камере"
@@ -53,7 +64,6 @@ class MainActivity : AppCompatActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         buildUi()
-        initHandLandmarker()
         if (ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) {
             startCamera()
         } else permission.launch(Manifest.permission.CAMERA)
@@ -63,7 +73,6 @@ class MainActivity : AppCompatActivity() {
         val root = FrameLayout(this).apply { setBackgroundColor(Color.BLACK) }
         stereo = StereoPreviewView(this)
         root.addView(stereo, FrameLayout.LayoutParams(-1, -1))
-
         val top = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.TOP or Gravity.START
@@ -71,10 +80,8 @@ class MainActivity : AppCompatActivity() {
         }
         cameraRotationButton = controlButton("CAM 0°")
         handRotationButton = controlButton("HAND 0°")
-        cameraButton = controlButton("CAMERA")
         top.addView(cameraRotationButton)
         top.addView(handRotationButton, LinearLayout.LayoutParams(-2, dp(40)).apply { leftMargin = dp(6) })
-        top.addView(cameraButton, LinearLayout.LayoutParams(-2, dp(40)).apply { leftMargin = dp(6) })
         cameraRotationButton.setOnClickListener {
             cameraRotation = (cameraRotation + 90) % 360
             cameraRotationButton.text = "CAM ${cameraRotation}°"
@@ -84,13 +91,15 @@ class MainActivity : AppCompatActivity() {
             handRotation = (handRotation + 90) % 360
             handRotationButton.text = "HAND ${handRotation}°"
         }
-        cameraButton.setOnClickListener { showCameraPicker() }
         root.addView(top, FrameLayout.LayoutParams(-2, dp(56), Gravity.TOP or Gravity.START))
-        top.removeView(cameraButton)
+        cameraButton = controlButton("CAMERA")
+        cameraButton.setOnClickListener { showCameraPicker() }
         root.addView(cameraButton, FrameLayout.LayoutParams(-2, dp(40), Gravity.TOP or Gravity.END).apply { topMargin = dp(8); rightMargin = dp(8) })
-
+        pcButton = controlButton("PC: OFF")
+        pcButton.setOnClickListener { showPcDialog() }
+        root.addView(pcButton, FrameLayout.LayoutParams(-2, dp(40), Gravity.TOP or Gravity.END).apply { topMargin = dp(56); rightMargin = dp(8) })
         status = TextView(this).apply {
-            text = "Ожидание камеры…"
+            text = "Камера готова • подключи ПК"
             textSize = 12f
             setTextColor(Color.WHITE)
             setPadding(dp(10), dp(7), dp(10), dp(7))
@@ -116,20 +125,47 @@ class MainActivity : AppCompatActivity() {
         setPadding(dp(8), 0, dp(8), 0)
     }
 
-    private fun initHandLandmarker() {
-        try {
-            val options = HandLandmarker.HandLandmarkerOptions.builder()
-                .setBaseOptions(BaseOptions.builder().setModelAssetPath("hand_landmarker.task").build())
-                .setRunningMode(RunningMode.IMAGE)
-                .setNumHands(2)
-                .setMinHandDetectionConfidence(0.55f)
-                .setMinHandPresenceConfidence(0.5f)
-                .setMinTrackingConfidence(0.5f)
-                .build()
-            landmarker = HandLandmarker.createFromOptions(this, options)
-        } catch (e: Exception) {
-            status.text = "MediaPipe не запустился: ${e.message ?: "модель недоступна"}"
+    private fun showPcDialog() {
+        val panel = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(22), dp(8), dp(22), 0)
         }
+        val host = EditText(this).apply {
+            hint = "IP компьютера, например 192.168.1.10"
+            setSingleLine(true)
+            setText(pcHost)
+        }
+        val port = EditText(this).apply {
+            hint = "Порт"
+            setSingleLine(true)
+            inputType = android.text.InputType.TYPE_CLASS_NUMBER
+            setText(pcPort.toString())
+        }
+        panel.addView(host)
+        panel.addView(port)
+        AlertDialog.Builder(this)
+            .setTitle("Передача камеры на ПК")
+            .setMessage("Телефон и компьютер должны быть в одной Wi-Fi сети. На ПК сначала запусти receiver.")
+            .setView(panel)
+            .setPositiveButton("Подключить") { _, _ ->
+                val address = host.text.toString().trim()
+                val p = port.text.toString().toIntOrNull() ?: 5010
+                if (address.isNotBlank() && p in 1..65535) {
+                    pcHost = address
+                    pcPort = p
+                    networkEnabled = true
+                    closeSocket()
+                    pcButton.text = "PC: ON"
+                    status.text = "Подключаюсь к $pcHost:$pcPort…"
+                } else status.text = "Проверь IP и порт"
+            }
+            .setNegativeButton(if (networkEnabled) "Отключить" else "Отмена") { _, _ ->
+                networkEnabled = false
+                closeSocket()
+                pcButton.text = "PC: OFF"
+                status.text = "Передача выключена"
+            }
+            .show()
     }
 
     private fun startCamera() {
@@ -147,17 +183,14 @@ class MainActivity : AppCompatActivity() {
     private fun bindCamera() {
         val p = provider ?: return
         val previewBuilder = Preview.Builder()
-        if (selectedPhysicalId != null) {
-            Camera2Interop.Extender(previewBuilder).setPhysicalCameraId(selectedPhysicalId!!)
-        }
+        if (selectedPhysicalId != null) Camera2Interop.Extender(previewBuilder).setPhysicalCameraId(selectedPhysicalId!!)
         val preview = previewBuilder.build().also { it.setSurfaceProvider(stereo.surfaceProvider) }
-
         val analysis = ImageAnalysis.Builder()
+            .setTargetResolution(android.util.Size(640, 480))
             .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
             .setOutputImageFormat(ImageAnalysis.OUTPUT_IMAGE_FORMAT_RGBA_8888)
             .build()
-        analysis.setAnalyzer(analysisExecutor) { image -> analyze(image) }
-
+        analysis.setAnalyzer(analysisExecutor) { image -> sendFrame(image) }
         val selectorBuilder = CameraSelector.Builder().requireLensFacing(selectedLensFacing)
         if (selectedLogicalId != null) {
             selectorBuilder.addCameraFilter { infos ->
@@ -169,31 +202,73 @@ class MainActivity : AppCompatActivity() {
         try {
             p.unbindAll()
             p.bindToLifecycle(this, selectorBuilder.build(), preview, analysis)
-            status.text = "Камера активна • MediaPipe загружается"
+            status.text = if (networkEnabled) "Камера активна • отправка на ПК…" else "Камера активна • нажми PC"
         } catch (e: Exception) {
             status.text = "Не удалось открыть выбранную камеру: ${e.localizedMessage}"
             selectedLogicalId = null; selectedPhysicalId = null
         }
     }
 
-    private fun analyze(proxy: ImageProxy) {
+    private fun sendFrame(proxy: ImageProxy) {
         try {
-            val detector = landmarker ?: return
+            if (!networkEnabled || !sending.compareAndSet(false, true)) return
             val bitmap = proxy.toBitmap()
-            val mpImage = BitmapImageBuilder(bitmap).build()
-            val result = detector.detect(mpImage)
-            mpImage.close()
-            bitmap.recycle()
-            val count = result.landmarks().size
-            if (count != lastHandCount) {
-                lastHandCount = count
-                runOnUiThread { status.text = "MediaPipe • рук: ${count} • поворот трекинга: ${handRotation}°" }
+            val rotation = proxy.imageInfo.rotationDegrees
+            val upright = if (rotation == 0) bitmap else {
+                val rotated = Bitmap.createBitmap(bitmap, 0, 0, bitmap.width, bitmap.height, Matrix().apply { postRotate(rotation.toFloat()) }, true)
+                bitmap.recycle()
+                rotated
+            }
+            val bytes = java.io.ByteArrayOutputStream().use { stream ->
+                upright.compress(Bitmap.CompressFormat.JPEG, 82, stream)
+                stream.toByteArray()
+            }
+            upright.recycle()
+            networkExecutor.execute {
+                try {
+                    ensureSocket()
+                    val out = output ?: throw IllegalStateException("Нет соединения")
+                    out.writeInt(bytes.size)
+                    out.write(bytes)
+                    out.flush()
+                    sentFrames++
+                    val now = System.currentTimeMillis()
+                    if (now - lastRateAt >= 1000) {
+                        val fps = sentFrames * 1000 / (now - lastRateAt)
+                        sentFrames = 0
+                        lastRateAt = now
+                        runOnUiThread { if (networkEnabled) status.text = "ПК подключён • отправка ${fps} FPS • JPEG 640×480" }
+                    }
+                } catch (e: Exception) {
+                    closeSocket()
+                    runOnUiThread { if (networkEnabled) status.text = "Нет связи с ПК: ${e.message ?: "ошибка сети"}" }
+                } finally {
+                    sending.set(false)
+                }
             }
         } catch (_: Exception) {
-            // Dropped/unsupported frames are ignored; never synthesize missing hand data.
+            sending.set(false)
         } finally {
             proxy.close()
         }
+    }
+
+    @Synchronized private fun ensureSocket() {
+        if (socket?.isConnected == true && socket?.isClosed == false) return
+        closeSocket()
+        val s = Socket()
+        s.tcpNoDelay = true
+        s.connect(InetSocketAddress(pcHost, pcPort), 1200)
+        socket = s
+        output = DataOutputStream(BufferedOutputStream(s.getOutputStream(), 64 * 1024))
+        runOnUiThread { if (networkEnabled) status.text = "ПК подключён • передаю видео…" }
+    }
+
+    @Synchronized private fun closeSocket() {
+        try { output?.close() } catch (_: Exception) {}
+        try { socket?.close() } catch (_: Exception) {}
+        output = null
+        socket = null
     }
 
     private fun showCameraPicker() {
@@ -202,8 +277,8 @@ class MainActivity : AppCompatActivity() {
         for (info in p.availableCameraInfos) {
             try {
                 val id = Camera2CameraInfo.from(info).cameraId
-                val characteristics = (getSystemService(CAMERA_SERVICE) as android.hardware.camera2.CameraManager)
-                    .getCameraCharacteristics(id)
+                val manager = getSystemService(CAMERA_SERVICE) as android.hardware.camera2.CameraManager
+                val characteristics = manager.getCameraCharacteristics(id)
                 val facing = when (characteristics.get(android.hardware.camera2.CameraCharacteristics.LENS_FACING)) {
                     android.hardware.camera2.CameraCharacteristics.LENS_FACING_FRONT -> "Передняя"
                     android.hardware.camera2.CameraCharacteristics.LENS_FACING_BACK -> "Задняя"
@@ -215,7 +290,7 @@ class MainActivity : AppCompatActivity() {
                 options.add(CameraOption(id, null, lensFacing, "$facing • ID $id • $focal"))
                 if (android.os.Build.VERSION.SDK_INT >= 28) {
                     for (physical in characteristics.physicalCameraIds) {
-                        val pc = (getSystemService(CAMERA_SERVICE) as android.hardware.camera2.CameraManager).getCameraCharacteristics(physical)
+                        val pc = manager.getCameraCharacteristics(physical)
                         val pf = pc.get(android.hardware.camera2.CameraCharacteristics.LENS_INFO_AVAILABLE_FOCAL_LENGTHS)
                             ?.joinToString { String.format(java.util.Locale.US, "%.2f мм", it) } ?: "фокус неизвестен"
                         options.add(CameraOption(id, physical, lensFacing, "↳ Объектив $physical • $pf"))
@@ -223,10 +298,7 @@ class MainActivity : AppCompatActivity() {
                 }
             } catch (_: Exception) {}
         }
-        if (options.isEmpty()) {
-            status.text = "Камеры не найдены"
-            return
-        }
+        if (options.isEmpty()) { status.text = "Камеры не найдены"; return }
         val labels = options.map { it.label }.toTypedArray()
         val selected = options.indexOfFirst { it.logicalId == selectedLogicalId && it.physicalId == selectedPhysicalId }
         AlertDialog.Builder(this)
@@ -248,13 +320,14 @@ class MainActivity : AppCompatActivity() {
     }
 
     private data class CameraOption(val logicalId: String, val physicalId: String?, val lensFacing: Int, val label: String)
-
     private fun dp(value: Int) = (value * resources.displayMetrics.density).toInt()
 
     override fun onDestroy() {
         super.onDestroy()
+        networkEnabled = false
+        closeSocket()
         try { provider?.unbindAll() } catch (_: Exception) {}
-        try { landmarker?.close() } catch (_: Exception) {}
         analysisExecutor.shutdown()
+        networkExecutor.shutdown()
     }
 }
