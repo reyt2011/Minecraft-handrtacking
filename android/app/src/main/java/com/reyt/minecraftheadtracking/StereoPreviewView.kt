@@ -16,7 +16,7 @@ import javax.microedition.khronos.egl.EGLConfig
 import javax.microedition.khronos.opengles.GL10
 
 /** Renders one CameraX texture into both VR eye viewports. */
-class StereoPreviewView(context: android.content.Context) : GLSurfaceView(context), Renderer {
+class StereoPreviewView(context: android.content.Context) : GLSurfaceView(context), GLSurfaceView.Renderer {
     @Volatile private var pending: SurfaceRequest? = null
     private var texture: SurfaceTexture? = null
     private var surface: Surface? = null
