@@ -26,6 +26,7 @@ class StereoPreviewView(context: android.content.Context) : GLSurfaceView(contex
     private var texCoord = 0
     private var matrix = 0
     private var rotationHandle = 0
+    private var fitHandle = 0
     private var widthPx = 1
     private var heightPx = 1
     private var bufferWidth = 1280
@@ -61,6 +62,7 @@ class StereoPreviewView(context: android.content.Context) : GLSurfaceView(contex
         texCoord = GLES20.glGetAttribLocation(program, "aTexCoord")
         matrix = GLES20.glGetUniformLocation(program, "uTexMatrix")
         rotationHandle = GLES20.glGetUniformLocation(program, "uRotation")
+        fitHandle = GLES20.glGetUniformLocation(program, "uFit")
         val ids = IntArray(1)
         GLES20.glGenTextures(1, ids, 0)
         oesTexture = ids[0]
@@ -84,6 +86,19 @@ class StereoPreviewView(context: android.content.Context) : GLSurfaceView(contex
         GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, oesTexture)
         GLES20.glUniformMatrix4fv(matrix, 1, false, texMatrix, 0)
         GLES20.glUniform1f(rotationHandle, Math.toRadians(((sensorRotationDegrees + userRotationDegrees) % 360).toDouble()).toFloat())
+        val combinedRotation = (sensorRotationDegrees + userRotationDegrees) % 360
+        val sourceAspect = if (combinedRotation % 180 != 0) bufferHeight.toFloat() / bufferWidth.toFloat() else bufferWidth.toFloat() / bufferHeight.toFloat()
+        val targetAspect = (widthPx / 2f) / heightPx.toFloat()
+        val fitX: Float
+        val fitY: Float
+        if (targetAspect > sourceAspect) {
+            fitX = 1f
+            fitY = sourceAspect / targetAspect
+        } else {
+            fitX = targetAspect / sourceAspect
+            fitY = 1f
+        }
+        GLES20.glUniform2f(fitHandle, fitX, fitY)
         vertices.position(0)
         GLES20.glEnableVertexAttribArray(position)
         GLES20.glVertexAttribPointer(position, 2, GLES20.GL_FLOAT, false, 20, vertices)
@@ -142,10 +157,11 @@ class StereoPreviewView(context: android.content.Context) : GLSurfaceView(contex
             attribute vec4 aPosition;
             attribute vec2 aTexCoord;
             uniform mat4 uTexMatrix;
+            uniform vec2 uFit;
             varying vec2 vTexCoord;
             varying vec2 vPos;
             void main() {
-                gl_Position = aPosition;
+                gl_Position = vec4(aPosition.xy * uFit, aPosition.zw);
                 vPos = aPosition.xy;
                 vTexCoord = (uTexMatrix * vec4(aTexCoord, 0.0, 1.0)).xy;
             }
@@ -164,6 +180,7 @@ class StereoPreviewView(context: android.content.Context) : GLSurfaceView(contex
                     vec2 q = vTexCoord - 0.5;
                     float c = cos(uRotation), s = sin(uRotation);
                     q = vec2(c*q.x - s*q.y, s*q.x + c*q.y);
+                    q.x = -q.x;
                     gl_FragColor = texture2D(sTexture, q + 0.5);
                 }
             }
