@@ -39,6 +39,7 @@ class MainActivity : AppCompatActivity() {
     private var provider: ProcessCameraProvider? = null
     private var selectedLogicalId: String? = null
     private var selectedPhysicalId: String? = null
+    private var selectedLensFacing = CameraSelector.LENS_FACING_BACK
     private var cameraRotation = 0
     private var handRotation = 0
     private var landmarker: HandLandmarker? = null
@@ -157,7 +158,7 @@ class MainActivity : AppCompatActivity() {
             .build()
         analysis.setAnalyzer(analysisExecutor) { image -> analyze(image) }
 
-        val selectorBuilder = CameraSelector.Builder().requireLensFacing(CameraSelector.LENS_FACING_BACK)
+        val selectorBuilder = CameraSelector.Builder().requireLensFacing(selectedLensFacing)
         if (selectedLogicalId != null) {
             selectorBuilder.addCameraFilter { infos ->
                 infos.filter { info ->
@@ -210,13 +211,14 @@ class MainActivity : AppCompatActivity() {
                 }
                 val focal = characteristics.get(android.hardware.camera2.CameraCharacteristics.LENS_INFO_AVAILABLE_FOCAL_LENGTHS)
                     ?.joinToString { String.format(java.util.Locale.US, "%.2f мм", it) } ?: "фокус неизвестен"
-                options.add(CameraOption(id, null, "$facing • ID $id • $focal"))
+                val lensFacing = characteristics.get(android.hardware.camera2.CameraCharacteristics.LENS_FACING) ?: CameraSelector.LENS_FACING_BACK
+                options.add(CameraOption(id, null, lensFacing, "$facing • ID $id • $focal"))
                 if (android.os.Build.VERSION.SDK_INT >= 28) {
                     for (physical in characteristics.physicalCameraIds) {
                         val pc = (getSystemService(CAMERA_SERVICE) as android.hardware.camera2.CameraManager).getCameraCharacteristics(physical)
                         val pf = pc.get(android.hardware.camera2.CameraCharacteristics.LENS_INFO_AVAILABLE_FOCAL_LENGTHS)
                             ?.joinToString { String.format(java.util.Locale.US, "%.2f мм", it) } ?: "фокус неизвестен"
-                        options.add(CameraOption(id, physical, "↳ Объектив $physical • $pf"))
+                        options.add(CameraOption(id, physical, lensFacing, "↳ Объектив $physical • $pf"))
                     }
                 }
             } catch (_: Exception) {}
@@ -232,18 +234,20 @@ class MainActivity : AppCompatActivity() {
             .setSingleChoiceItems(labels, selected) { dialog, which ->
                 selectedLogicalId = options[which].logicalId
                 selectedPhysicalId = options[which].physicalId
+                selectedLensFacing = options[which].lensFacing
                 dialog.dismiss()
                 bindCamera()
             }
             .setNegativeButton("Авто / основная") { dialog, _ ->
                 selectedLogicalId = null; selectedPhysicalId = null
+                selectedLensFacing = CameraSelector.LENS_FACING_BACK
                 dialog.dismiss(); bindCamera()
             }
             .setNeutralButton("Закрыть", null)
             .show()
     }
 
-    private data class CameraOption(val logicalId: String, val physicalId: String?, val label: String)
+    private data class CameraOption(val logicalId: String, val physicalId: String?, val lensFacing: Int, val label: String)
 
     private fun dp(value: Int) = (value * resources.displayMetrics.density).toInt()
 
