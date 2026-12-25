@@ -3,6 +3,7 @@
 import argparse
 import socket
 import struct
+import sys
 import threading
 import time
 import urllib.request
@@ -13,7 +14,25 @@ import mediapipe as mp
 import numpy as np
 
 MODEL_URL = "https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task"
-MODEL_PATH = Path(__file__).with_name("hand_landmarker.task")
+def bundled_model_candidates():
+    candidates = []
+    if getattr(sys, "frozen", False):
+        exe_dir = Path(sys.executable).resolve().parent
+        candidates.extend([
+            exe_dir / "hand_landmarker.task",
+            exe_dir / "_internal" / "hand_landmarker.task",
+        ])
+    candidates.extend([
+        Path(__file__).resolve().with_name("hand_landmarker.task"),
+        Path.cwd() / "hand_landmarker.task",
+    ])
+    if getattr(sys, "_MEIPASS", None):
+        candidates.append(Path(sys._MEIPASS) / "hand_landmarker.task")
+    return candidates
+
+
+MODEL_PATH = next((p for p in bundled_model_candidates() if p.is_file()),
+                  bundled_model_candidates()[0])
 # MediaPipe Hands landmark connections (21-point hand topology).
 HAND_CONNECTIONS = [
     (0,1),(1,2),(2,3),(3,4), (0,5),(5,6),(6,7),(7,8),
@@ -33,9 +52,22 @@ def read_exact(sock, size):
 
 
 def ensure_model():
-    if not MODEL_PATH.exists():
-        print("Downloading MediaPipe hand model…")
-        urllib.request.urlretrieve(MODEL_URL, MODEL_PATH)
+    global MODEL_PATH
+    for candidate in bundled_model_candidates():
+        if candidate.is_file() and candidate.stat().st_size > 1_000_000:
+            MODEL_PATH = candidate
+            print(f"Using hand model: {MODEL_PATH}")
+            return
+    # Fallback: download beside the EXE (or beside the script) if packaging
+    # omitted the asset. This avoids an immediate crash on first launch.
+    if getattr(sys, "frozen", False):
+        MODEL_PATH = Path(sys.executable).resolve().parent / "hand_landmarker.task"
+    else:
+        MODEL_PATH = Path(__file__).resolve().with_name("hand_landmarker.task")
+    print(f"Hand model missing; downloading to {MODEL_PATH} …")
+    urllib.request.urlretrieve(MODEL_URL, MODEL_PATH)
+    if not MODEL_PATH.is_file() or MODEL_PATH.stat().st_size < 1_000_000:
+        raise RuntimeError(f"MediaPipe model download is incomplete: {MODEL_PATH}")
 
 
 def receive_latest(conn, shared, lock, state):
