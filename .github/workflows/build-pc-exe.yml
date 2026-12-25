@@ -29,6 +29,14 @@ jobs:
         working-directory: pc
         shell: cmd
         run: pyinstaller --noconfirm --clean --windowed --onedir --name MinecraftHeadTrackingPC --collect-all mediapipe --collect-all cv2 --add-data "hand_landmarker.task;." receiver.py
+      - name: Verify and place model beside executable
+        shell: pwsh
+        run: |
+          $dist = "pc/dist/MinecraftHeadTrackingPC"
+          if (!(Test-Path "$dist/_internal")) { New-Item -ItemType Directory -Force "$dist/_internal" | Out-Null }
+          Copy-Item "pc/hand_landmarker.task" "$dist/hand_landmarker.task" -Force
+          Copy-Item "pc/hand_landmarker.task" "$dist/_internal/hand_landmarker.task" -Force
+          if ((Get-Item "$dist/_internal/hand_landmarker.task").Length -lt 1000000) { throw "MediaPipe model is missing or incomplete" }
       - name: Package
         shell: pwsh
         run: Compress-Archive -Path "pc/dist/MinecraftHeadTrackingPC/*" -DestinationPath "MinecraftHeadTrackingPC-Windows.zip"
