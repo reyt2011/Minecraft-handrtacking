@@ -85,6 +85,8 @@ class MainActivity : AppCompatActivity() {
         }
         cameraButton.setOnClickListener { showCameraPicker() }
         root.addView(top, FrameLayout.LayoutParams(-2, dp(56), Gravity.TOP or Gravity.START))
+        top.removeView(cameraButton)
+        root.addView(cameraButton, FrameLayout.LayoutParams(-2, dp(40), Gravity.TOP or Gravity.END).apply { topMargin = dp(8); rightMargin = dp(8) })
 
         status = TextView(this).apply {
             text = "Ожидание камеры…"
