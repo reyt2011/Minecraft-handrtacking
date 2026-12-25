@@ -30,8 +30,8 @@ class StereoPreviewView(context: android.content.Context) : GLSurfaceView(contex
     private var heightPx = 1
     private var bufferWidth = 1280
     private var bufferHeight = 720
-    @Volatile var rotationDegrees = 0
-        private set
+    @Volatile private var sensorRotationDegrees = 0
+    @Volatile private var userRotationDegrees = 0
     private val texMatrix = FloatArray(16)
     private val vertices: FloatBuffer = ByteBuffer.allocateDirect(20 * 4).order(ByteOrder.nativeOrder()).asFloatBuffer().apply {
         put(floatArrayOf(-1f,-1f,0f,0f,1f, 1f,-1f,0f,1f,1f, -1f,1f,0f,0f,0f, 1f,1f,0f,1f,0f)); position(0)
@@ -50,7 +50,7 @@ class StereoPreviewView(context: android.content.Context) : GLSurfaceView(contex
     }
 
     fun setCameraRotation(degrees: Int) {
-        rotationDegrees = ((degrees % 360) + 360) % 360
+        userRotationDegrees = ((degrees % 360) + 360) % 360
         requestRender()
     }
 
@@ -83,7 +83,7 @@ class StereoPreviewView(context: android.content.Context) : GLSurfaceView(contex
         GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
         GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, oesTexture)
         GLES20.glUniformMatrix4fv(matrix, 1, false, texMatrix, 0)
-        GLES20.glUniform1f(rotationHandle, Math.toRadians(rotationDegrees.toDouble()).toFloat())
+        GLES20.glUniform1f(rotationHandle, Math.toRadians(((sensorRotationDegrees + userRotationDegrees) % 360).toDouble()).toFloat())
         vertices.position(0)
         GLES20.glEnableVertexAttribArray(position)
         GLES20.glVertexAttribPointer(position, 2, GLES20.GL_FLOAT, false, 20, vertices)
@@ -112,7 +112,7 @@ class StereoPreviewView(context: android.content.Context) : GLSurfaceView(contex
         val executor: Executor = ContextCompat.getMainExecutor(context)
         request.setTransformationInfoListener(executor) { info ->
             // Preserve the camera sensor's display transform; user rotation is an additional offset.
-            rotationDegrees = ((info.rotationDegrees + rotationDegrees) % 360 + 360) % 360
+            sensorRotationDegrees = ((info.rotationDegrees % 360) + 360) % 360
             requestRender()
         }
         request.provideSurface(target, executor) {
