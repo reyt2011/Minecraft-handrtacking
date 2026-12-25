@@ -158,10 +158,7 @@ class StereoPreviewView(context: android.content.Context) : GLSurfaceView(contex
             varying vec2 vTexCoord;
             varying vec2 vPos;
             void main() {
-                vec2 p = vPos;
-                p.x *= 2.0;
-                p.x = mod(p.x + 1.0, 2.0) - 1.0;
-                if (length(p) > 0.97) {
+                if (length(vPos) > 0.97) {
                     gl_FragColor = vec4(0.0,0.0,0.0,1.0);
                 } else {
                     vec2 q = vTexCoord - 0.5;
